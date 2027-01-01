@@ -2,11 +2,12 @@ import io
 import re
 import time
 from collections import Counter
+import numpy as np
 import requests
-import pytesseract
 import streamlit as st
-from PIL import Image, ImageEnhance, ImageOps
+from PIL import Image
 from google import genai
+from paddleocr import PaddleOCR
 
 st.set_page_config(page_title="So sánh 3 AI OCR", layout="wide")
 st.title("So sánh 3 AI OCR & Trích xuất Keyword")
@@ -25,16 +26,9 @@ def extract_keywords(text: str, top_n: int = 10):
     filtered = [w for w in words if w not in STOPWORDS and not w.isdigit()]
     return Counter(filtered).most_common(top_n)
 
-def preprocess_for_tesseract(image: Image.Image, use_preprocess: bool, invert_colors: bool) -> Image.Image:
-    if not use_preprocess and not invert_colors:
-        return image
-    img = image.convert("L")  # Chuyển ảnh xám
-    if invert_colors:
-        img = ImageOps.invert(img)  # Đảo ngược màu (chữ trắng nền tối -> chữ đen nền sáng)
-    if use_preprocess:
-        img = ImageEnhance.Contrast(img).enhance(2.0)  # Tăng độ tương phản
-        img = ImageEnhance.Sharpness(img).enhance(1.5)  # Làm nét nhẹ
-    return img
+@st.cache_resource(show_spinner="Đang tải model PaddleOCR (chỉ mất vài giây ở lần đầu)...")
+def load_paddle_ocr(lang: str):
+    return PaddleOCR(use_angle_cls=True, lang=lang, show_log=False)
 
 def run_gemini_ocr(image: Image.Image, api_key: str, prompt: str):
     start = time.time()
@@ -48,7 +42,6 @@ def run_gemini_ocr(image: Image.Image, api_key: str, prompt: str):
 
 def run_ocrspace(uploaded_bytes: bytes, filename: str, api_key: str, lang: str):
     start = time.time()
-    # Engine 1 hỗ trợ mã 'vie', Engine 2 hỗ trợ tốt chữ in/Latinh với 'eng' hoặc 'auto'
     engine = 1 if lang == "vie" else 2
     resp = requests.post(
         "https://api.ocr.space/parse/image",
@@ -70,12 +63,19 @@ def run_ocrspace(uploaded_bytes: bytes, filename: str, api_key: str, lang: str):
     text = "\n".join(item.get("ParsedText", "") for item in parsed).strip()
     return text, elapsed
 
-def run_tesseract_ocr(image: Image.Image, lang: str, psm: int = 3):
+def run_paddle_ocr(image: Image.Image, lang: str):
+    ocr = load_paddle_ocr(lang)
+    img_array = np.array(image.convert("RGB"))
     start = time.time()
-    config = f"--psm {psm}"
-    text = pytesseract.image_to_string(image, lang=lang, config=config).strip()
+    result = ocr.ocr(img_array, cls=True)
     elapsed = time.time() - start
-    return text, elapsed
+
+    lines = []
+    if result and result[0]:
+        for line in result[0]:
+            if len(line) >= 2 and line[1]:
+                lines.append(line[1][0])
+    return "\n".join(lines).strip(), elapsed
 
 # Sidebar cấu hình
 with st.sidebar:
@@ -98,19 +98,12 @@ with st.sidebar:
     st.caption("Tự động dùng Engine 1 cho 'vie' và Engine 2 cho 'eng/auto'.")
 
     st.divider()
-    st.header("3. Tesseract OCR")
-    tess_lang = st.selectbox("Ngôn ngữ Tesseract", ["vie+eng", "vie", "eng"], index=0)
-    use_preprocess = st.checkbox("Tiền xử lý (Ảnh xám + Tăng tương phản)", value=True)
-    invert_colors = st.checkbox("Đảo ngược màu (chữ trắng nền tối)", value=False)
-    tess_psm = st.selectbox(
-        "Chế độ quét bố cục (PSM)",
-        options=[3, 6, 11],
-        format_func=lambda x: {
-            3: "3 - Tự động (mặc định)",
-            6: "6 - Một khối văn bản đều",
-            11: "11 - Chữ rời rạc (bao bì/nhãn)",
-        }[x],
-        index=2,
+    st.header("3. PaddleOCR")
+    paddle_lang = st.selectbox(
+        "Ngôn ngữ PaddleOCR",
+        options=["vi", "en"],
+        index=0,
+        help="'vi' hỗ trợ cả tiếng Việt lẫn tiếng Anh (Latinh).",
     )
 
 uploaded_file = st.file_uploader("Tải ảnh cần quét lên (.jpg, .jpeg, .png)", type=["jpg", "jpeg", "png"])
@@ -118,14 +111,7 @@ uploaded_file = st.file_uploader("Tải ảnh cần quét lên (.jpg, .jpeg, .pn
 if uploaded_file is not None:
     uploaded_bytes = uploaded_file.getvalue()
     image = Image.open(io.BytesIO(uploaded_bytes))
-    tess_image = preprocess_for_tesseract(image, use_preprocess, invert_colors)
-
-    img_col1, img_col2 = st.columns(2)
-    with img_col1:
-        st.image(image, caption="Ảnh gốc", width=340)
-    with img_col2:
-        if use_preprocess or invert_colors:
-            st.image(tess_image, caption="Ảnh sau tiền xử lý (chỉ đưa vào Tesseract)", width=340)
+    st.image(image, caption="Ảnh gốc đã tải lên", width=360)
 
     if st.button("Chạy cả 3 AI OCR & So sánh", type="primary"):
         col1, col2, col3 = st.columns(3)
@@ -162,19 +148,19 @@ if uploaded_file is not None:
                 except Exception as e:
                     st.error(f"Lỗi OCR.space: {e}")
 
-        # Cột 3: Tesseract OCR
+        # Cột 3: PaddleOCR
         with col3:
-            st.subheader("3. Tesseract OCR")
-            with st.spinner("Đang chạy Tesseract..."):
+            st.subheader("3. PaddleOCR")
+            with st.spinner("Đang chạy PaddleOCR..."):
                 try:
-                    text, elapsed = run_tesseract_ocr(tess_image, tess_lang, psm=tess_psm)
+                    text, elapsed = run_paddle_ocr(image, paddle_lang)
                     st.success(f"Hoàn tất: {elapsed:.2f} giây | {len(text)} ký tự")
-                    st.text_area("Text gốc (Tesseract)", value=text, height=280, key="out_tess")
+                    st.text_area("Text gốc (PaddleOCR)", value=text, height=280, key="out_paddle")
                     kws = extract_keywords(text)
                     st.caption("Keyword gợi ý: " + (", ".join(f"{w} ({c})" for w, c in kws) if kws else "Không có"))
-                    results["Tesseract OCR"] = {"Thời gian": f"{elapsed:.2f}s", "Số ký tự": len(text), "Số từ": len(text.split())}
+                    results["PaddleOCR"] = {"Thời gian": f"{elapsed:.2f}s", "Số ký tự": len(text), "Số từ": len(text.split())}
                 except Exception as e:
-                    st.error(f"Lỗi Tesseract: {e}")
+                    st.error(f"Lỗi PaddleOCR: {e}")
 
         if results:
             st.divider()

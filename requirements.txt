@@ -2,4 +2,7 @@ streamlit
 google-genai
 pillow
 requests
-pytesseract
+numpy
+opencv-python-headless
+paddlepaddle
+paddleocr
