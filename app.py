@@ -28,7 +28,7 @@ def extract_keywords(text: str, top_n: int = 10):
 
 @st.cache_resource(show_spinner="Đang tải model PaddleOCR (chỉ mất vài giây ở lần đầu)...")
 def load_paddle_ocr(lang: str):
-    return PaddleOCR(use_angle_cls=True, lang=lang, show_log=False)
+    return PaddleOCR(use_angle_cls=True, lang=lang)
 
 def run_gemini_ocr(image: Image.Image, api_key: str, prompt: str):
     start = time.time()
