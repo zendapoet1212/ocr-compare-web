@@ -1,6 +1,3 @@
-import os
-os.environ["FLAGS_use_mkldnn"] = "0"
-os.environ["FLAGS_enable_pir_api"] = "0"
 import io
 import re
 import time
@@ -10,7 +7,7 @@ import requests
 import streamlit as st
 from PIL import Image
 from google import genai
-from paddleocr import PaddleOCR
+import easyocr
 
 st.set_page_config(page_title="So sánh 3 AI OCR", layout="wide")
 st.title("So sánh 3 AI OCR & Trích xuất Keyword")
@@ -29,9 +26,9 @@ def extract_keywords(text: str, top_n: int = 10):
     filtered = [w for w in words if w not in STOPWORDS and not w.isdigit()]
     return Counter(filtered).most_common(top_n)
 
-@st.cache_resource(show_spinner="Đang tải model PaddleOCR (chỉ mất vài giây ở lần đầu)...")
-def load_paddle_ocr(lang: str):
-    return PaddleOCR(use_angle_cls=True, lang=lang, enable_mkldnn=False)
+@st.cache_resource(show_spinner="Đang tải model EasyOCR (chỉ mất ~10-15 giây ở lần đầu)...")
+def load_easyocr(lang_list: tuple):
+    return easyocr.Reader(list(lang_list), gpu=False)
 
 def run_gemini_ocr(image: Image.Image, api_key: str, prompt: str):
     start = time.time()
@@ -45,6 +42,7 @@ def run_gemini_ocr(image: Image.Image, api_key: str, prompt: str):
 
 def run_ocrspace(uploaded_bytes: bytes, filename: str, api_key: str, lang: str):
     start = time.time()
+    # Engine 1 hỗ trợ mã 'vie', Engine 2 hỗ trợ tốt chữ in trên bao bì với 'eng/auto'
     engine = 1 if lang == "vie" else 2
     resp = requests.post(
         "https://api.ocr.space/parse/image",
@@ -66,27 +64,16 @@ def run_ocrspace(uploaded_bytes: bytes, filename: str, api_key: str, lang: str):
     text = "\n".join(item.get("ParsedText", "") for item in parsed).strip()
     return text, elapsed
 
-def run_paddle_ocr(image: Image.Image, lang: str):
-    ocr = load_paddle_ocr(lang)
+def run_easyocr(image: Image.Image, lang_choice: str):
+    lang_tuple = ("vi", "en") if lang_choice == "vi+en" else (lang_choice,)
+    reader = load_easyocr(lang_tuple)
     img_array = np.array(image.convert("RGB"))
     start = time.time()
-    result = ocr.ocr(img_array)
+    # detail=0 để chỉ lấy danh sách các dòng chữ theo thứ tự
+    lines = reader.readtext(img_array, detail=0, paragraph=False)
     elapsed = time.time() - start
-
-    lines = []
-    if result:
-        first = result[0]
-        # Định dạng PaddleOCR 3.x (trả về dict/object có 'rec_texts')
-        if isinstance(first, dict) and "rec_texts" in first:
-            lines = [str(t) for t in first["rec_texts"]]
-        elif hasattr(first, "get") and first.get("rec_texts") is not None:
-            lines = [str(t) for t in first.get("rec_texts")]
-        # Định dạng PaddleOCR 2.x (list lồng nhau)
-        elif isinstance(first, list):
-            for line in first:
-                if len(line) >= 2 and line[1]:
-                    lines.append(line[1][0])
-    return "\n".join(lines).strip(), elapsed
+    text = "\n".join(str(line) for line in lines).strip()
+    return text, elapsed
 
 # Sidebar cấu hình
 with st.sidebar:
@@ -105,16 +92,16 @@ with st.sidebar:
         value="helloworld",
         help="Dùng 'helloworld' để test hoặc đăng ký key free riêng tại ocr.space/ocrapi",
     )
-    ocrspace_lang = st.selectbox("Ngôn ngữ OCR.space", ["vie", "eng", "auto"], index=0)
-    st.caption("Tự động dùng Engine 1 cho 'vie' và Engine 2 cho 'eng/auto'.")
+    ocrspace_lang = st.selectbox("Ngôn ngữ OCR.space", ["vie", "eng", "auto"], index=1)
+    st.caption("Mặc định 'eng' (Engine 2) đọc bao bì thuốc tốt nhất; 'vie' dùng Engine 1.")
 
     st.divider()
-    st.header("3. PaddleOCR")
-    paddle_lang = st.selectbox(
-        "Ngôn ngữ PaddleOCR",
-        options=["vi", "en"],
+    st.header("3. EasyOCR")
+    easy_lang = st.selectbox(
+        "Ngôn ngữ EasyOCR",
+        options=["vi+en", "vi", "en"],
         index=0,
-        help="'vi' hỗ trợ cả tiếng Việt lẫn tiếng Anh (Latinh).",
+        help="'vi+en' nhận diện tốt cả tiếng Việt lẫn tiếng Anh trên nhãn thuốc.",
     )
 
 uploaded_file = st.file_uploader("Tải ảnh cần quét lên (.jpg, .jpeg, .png)", type=["jpg", "jpeg", "png"])
@@ -159,22 +146,24 @@ if uploaded_file is not None:
                 except Exception as e:
                     st.error(f"Lỗi OCR.space: {e}")
 
-        # Cột 3: PaddleOCR
+        # Cột 3: EasyOCR
         with col3:
-            st.subheader("3. PaddleOCR")
-            with st.spinner("Đang chạy PaddleOCR..."):
+            st.subheader("3. EasyOCR")
+            with st.spinner("Đang chạy EasyOCR..."):
                 try:
-                    text, elapsed = run_paddle_ocr(image, paddle_lang)
+                    text, elapsed = run_easyocr(image, easy_lang)
                     st.success(f"Hoàn tất: {elapsed:.2f} giây | {len(text)} ký tự")
-                    st.text_area("Text gốc (PaddleOCR)", value=text, height=280, key="out_paddle")
+                    st.text_area("Text gốc (EasyOCR)", value=text, height=280, key="out_easyocr")
                     kws = extract_keywords(text)
                     st.caption("Keyword gợi ý: " + (", ".join(f"{w} ({c})" for w, c in kws) if kws else "Không có"))
-                    results["PaddleOCR"] = {"Thời gian": f"{elapsed:.2f}s", "Số ký tự": len(text), "Số từ": len(text.split())}
+                    results["EasyOCR"] = {"Thời gian": f"{elapsed:.2f}s", "Số ký tự": len(text), "Số từ": len(text.split())}
                 except Exception as e:
-                    st.error(f"Lỗi PaddleOCR: {e}")
+                    st.error(f"Lỗi EasyOCR: {e}")
 
         if results:
             st.divider()
             st.subheader("Bảng so sánh nhanh")
-            rows = [{"AI OCR": name, **info} for name, info in results.items()]
-            st.table(rows)
+            md = "| AI OCR | Thời gian | Số ký tự | Số từ |\n| :--- | :---: | :---: | :---: |\n"
+            for name, info in results.items():
+                md += f"| {name} | {info['Thời gian']} | {info['Số ký tự']} | {info['Số từ']} |\n"
+            st.markdown(md)
