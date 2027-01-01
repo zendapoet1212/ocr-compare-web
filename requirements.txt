@@ -2,7 +2,7 @@ streamlit
 google-genai
 pillow
 requests
-numpy
-opencv-python-headless
-paddlepaddle
-paddleocr
+numpy<2.0.0
+opencv-python-headless<4.11.0
+paddlepaddle==2.6.2
+paddleocr==2.9.1
