@@ -67,14 +67,22 @@ def run_paddle_ocr(image: Image.Image, lang: str):
     ocr = load_paddle_ocr(lang)
     img_array = np.array(image.convert("RGB"))
     start = time.time()
-    result = ocr.ocr(img_array, cls=True)
+    result = ocr.ocr(img_array)
     elapsed = time.time() - start
 
     lines = []
-    if result and result[0]:
-        for line in result[0]:
-            if len(line) >= 2 and line[1]:
-                lines.append(line[1][0])
+    if result:
+        first = result[0]
+        # Định dạng PaddleOCR 3.x (trả về dict/object có 'rec_texts')
+        if isinstance(first, dict) and "rec_texts" in first:
+            lines = [str(t) for t in first["rec_texts"]]
+        elif hasattr(first, "get") and first.get("rec_texts") is not None:
+            lines = [str(t) for t in first.get("rec_texts")]
+        # Định dạng PaddleOCR 2.x (list lồng nhau)
+        elif isinstance(first, list):
+            for line in first:
+                if len(line) >= 2 and line[1]:
+                    lines.append(line[1][0])
     return "\n".join(lines).strip(), elapsed
 
 # Sidebar cấu hình
